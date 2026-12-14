@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Kite login relay</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; padding: 32px 20px;
+         background: #f6f7f9; color: #1d2330; }
+  main { max-width: 420px; margin: 0 auto; background: #fff; border-radius: 14px; padding: 28px 22px;
+         box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h1 { font-size: 20px; margin: 0 0 10px; }
+  p { line-height: 1.5; margin: 10px 0; }
+  .btn { display: block; text-align: center; text-decoration: none; padding: 15px; border-radius: 10px;
+         font-size: 17px; font-weight: 600; margin-top: 18px; }
+  .primary { background: #229ed9; color: #fff; }
+  .secondary { background: #eef1f5; color: #1d2330; font-weight: 500; font-size: 15px; }
+  .muted { color: #6b7280; font-size: 13px; }
+  .bad { color: #b42318; }
+</style>
+</head>
+<body>
+<main id="app"><h1>Kite login relay</h1><p class="muted">Loading…</p></main>
+<script>
+// Static page: no server code, no storage, no analytics. It only reads the Kite redirect parameters from this
+// page's own address and hands the single-use request_token to the user's Telegram bot or the local PC listener.
+(function () {
+  var BOT = "SKGNewsAlertbot";
+  var LOCAL = "http://127.0.0.1:8004/";
+  var q = new URLSearchParams(location.search);
+  var tok = q.get("request_token") || "";
+  var status = q.get("status") || "";
+  var app = document.getElementById("app");
+  var query = location.search;
+  if (history.replaceState) history.replaceState(null, "", location.pathname);   // drop the code from the address bar
+
+  function el(html) { app.innerHTML = html; }
+  if (!/^[A-Za-z0-9]{10,64}$/.test(tok)) {
+    el('<h1>No login code</h1><p class="bad">Zerodha did not return a login code' +
+       (status ? ' (status: ' + status.replace(/[^\w-]/g, '') + ')' : '') +
+       '.</p><p>Send <b>/kite</b> to the bot for a fresh login link and try again.</p>');
+    return;
+  }
+  var mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  var tg = "https://t.me/" + BOT + "?start=" + tok;
+  var local = LOCAL + query;
+  if (!mobile) { location.replace(local); return; }      // on the PC: hand over to the local listener as before
+  el('<h1>Zerodha login done ✅</h1>' +
+     '<p>Tap the button, then tap <b>START</b> in Telegram. The bot saves today\'s session and replies.</p>' +
+     '<a class="btn primary" href="' + tg + '">Send to SKAlgo bot</a>' +
+     '<a class="btn secondary" href="' + local + '">I am on the PC</a>' +
+     '<p class="muted">The code works once and only for a few minutes.</p>');
+})();
+</script>
+</body>
+</html>
