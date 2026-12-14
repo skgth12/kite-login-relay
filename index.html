@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<title>Kite login relay</title>
+<title>Broker login relay</title>
 <style>
   body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; padding: 32px 20px;
          background: #f6f7f9; color: #1d2330; }
@@ -13,8 +13,8 @@
          box-shadow: 0 1px 3px rgba(0,0,0,.08); }
   h1 { font-size: 20px; margin: 0 0 10px; }
   p { line-height: 1.5; margin: 10px 0; }
-  .btn { display: block; text-align: center; text-decoration: none; padding: 15px; border-radius: 10px;
-         font-size: 17px; font-weight: 600; margin-top: 18px; }
+  .btn { display: block; width: 100%; box-sizing: border-box; text-align: center; text-decoration: none; padding: 15px;
+         border-radius: 10px; font-size: 17px; font-weight: 600; margin-top: 16px; border: 0; cursor: pointer; }
   .primary { background: #229ed9; color: #fff; }
   .secondary { background: #eef1f5; color: #1d2330; font-weight: 500; font-size: 15px; }
   .muted { color: #6b7280; font-size: 13px; }
@@ -22,34 +22,54 @@
 </style>
 </head>
 <body>
-<main id="app"><h1>Kite login relay</h1><p class="muted">Loading…</p></main>
+<main id="app"><h1>Broker login relay</h1><p class="muted">Loading…</p></main>
 <script>
-// Static page: no server code, no storage, no analytics. It only reads the Kite redirect parameters from this
-// page's own address and hands the single-use request_token to the user's Telegram bot or the local PC listener.
+// Static page: no server code, no storage, no analytics. It reads the broker's redirect parameters from this page's
+// own address and hands the single-use login code to the owner's Telegram bot (phone) or to the PC's local listener.
 (function () {
   var BOT = "SKGNewsAlertbot";
-  var LOCAL = "http://127.0.0.1:8004/";
   var q = new URLSearchParams(location.search);
-  var tok = q.get("request_token") || "";
-  var status = q.get("status") || "";
-  var app = document.getElementById("app");
   var query = location.search;
   if (history.replaceState) history.replaceState(null, "", location.pathname);   // drop the code from the address bar
-
+  var app = document.getElementById("app");
   function el(html) { app.innerHTML = html; }
-  if (!/^[A-Za-z0-9]{10,64}$/.test(tok)) {
-    el('<h1>No login code</h1><p class="bad">Zerodha did not return a login code' +
-       (status ? ' (status: ' + status.replace(/[^\w-]/g, '') + ')' : '') +
-       '.</p><p>Send <b>/kite</b> to the bot for a fresh login link and try again.</p>');
+
+  var b = null;
+  if (q.get("request_token")) b = { name: "Zerodha", key: "kite", code: q.get("request_token"), port: 8004,
+                                    param: "request_token", prefix: "k_" };
+  else if (q.get("auth_code")) b = { name: "Fyers", key: "fyers", code: q.get("auth_code"), port: 8002,
+                                     param: "auth_code", prefix: "f_" };
+  else if (q.get("tokenId")) b = { name: "Dhan", key: "dhan", code: q.get("tokenId"), port: 8003,
+                                   param: "tokenId", prefix: "d_" };
+
+  if (!b || !/^[A-Za-z0-9._-]{8,4096}$/.test(b.code)) {
+    var st = (q.get("status") || q.get("s") || "").replace(/[^\w-]/g, "");
+    el('<h1>No login code</h1><p class="bad">The broker did not return a login code' + (st ? ' (status: ' + st + ')' : '') +
+       '.</p><p>Send <b>/kite</b>, <b>/fyers</b> or <b>/dhan</b> to the bot for a fresh link and try again.</p>');
     return;
   }
+  var local = "http://127.0.0.1:" + b.port + "/" + query;
   var mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-  var tg = "https://t.me/" + BOT + "?start=" + tok;
-  var local = LOCAL + query;
-  if (!mobile) { location.replace(local); return; }      // on the PC: hand over to the local listener as before
-  el('<h1>Zerodha login done ✅</h1>' +
-     '<p>Tap the button, then tap <b>START</b> in Telegram. The bot saves today\'s session and replies.</p>' +
+  if (!mobile) { location.replace(local); return; }        // on the PC: hand over to the local listener as before
+
+  var startArg = b.prefix + b.code;
+  var tg, how;
+  if (/^[A-Za-z0-9_-]{1,64}$/.test(startArg)) {           // fits Telegram's /start parameter: one tap + START
+    tg = "https://t.me/" + BOT + "?start=" + startArg;
+    how = "Tap the button, then tap <b>START</b> in Telegram.";
+  } else {                                                 // too long (Fyers): share the code to the bot chat
+    tg = "https://t.me/share/url?url=" + encodeURIComponent(b.param + "=" + b.code);
+    how = "Tap the button, choose the <b>SKAlgo bot</b> chat and send.";
+  }
+  window.__copy = function () {
+    var t = b.param + "=" + b.code;
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(
+      function () { document.getElementById("cp").textContent = "Copied - paste it in the bot chat"; },
+      function () { document.getElementById("cp").textContent = "Copy failed - use the blue button"; });
+  };
+  el('<h1>' + b.name + ' login done ✅</h1><p>' + how + ' The bot saves today\'s session and replies.</p>' +
      '<a class="btn primary" href="' + tg + '">Send to SKAlgo bot</a>' +
+     '<button class="btn secondary" id="cp" onclick="__copy()">Copy code</button>' +
      '<a class="btn secondary" href="' + local + '">I am on the PC</a>' +
      '<p class="muted">The code works once and only for a few minutes.</p>');
 })();
