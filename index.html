@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta id="referrer" name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>Broker login relay</title>
 <style>
@@ -24,15 +24,77 @@
 <body>
 <main id="app"><h1>Broker login relay</h1><p class="muted">Loading…</p></main>
 <script>
-// Static page: no server code, no storage, no analytics. It reads the broker's redirect parameters from this page's
-// own address and hands the single-use login code to the owner's Telegram bot (phone) or to the PC's local listener.
-(function () {
+// Static relay. The dashboard origin is only persisted in the user's browser.
+(async function () {
   var BOT = "SKGNewsAlertbot";
+  var HOME_SHA256 = "fc6327e94d68c77306d21b4f240890256151d9cefd01aab28c62472906520565";
+  var LOGIN_HOSTS = { kite: ["kite.zerodha.com", "kite.trade"], fyers: ["api-t1.fyers.in"], dhan: ["auth.dhan.co"] };
+  var RETURN_TTL = 15 * 60 * 1000;
+  var NONCE = /^[A-Za-z0-9_-]{43}$/;
   var q = new URLSearchParams(location.search);
   var query = location.search;
-  if (history.replaceState) history.replaceState(null, "", location.pathname);   // drop the code from the address bar
+  var launch = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", location.pathname); // Clear the launch fragment or the broker query before navigating.
   var app = document.getElementById("app");
   function el(html) { app.innerHTML = html; }
+
+  async function allowedHome(home) {
+    try {
+      var origin = new URL(home);
+      if (origin.protocol !== "https:" || origin.origin !== home) return false;
+      var digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(home));
+      return Array.from(new Uint8Array(digest), function (v) { return v.toString(16).padStart(2, "0"); }).join("") === HOME_SHA256;
+    } catch (_) { return false; }
+  }
+
+  function allowedLogin(go, broker) {
+    try {
+      var url = new URL(go);
+      return Object.hasOwn(LOGIN_HOSTS, broker) && LOGIN_HOSTS[broker].includes(url.hostname) &&
+        url.protocol === "https:" && !url.port && !url.username && !url.password;
+    } catch (_) { return false; }
+  }
+
+  function storageKey(broker) { return "skalgo-phone-login:" + broker; }
+
+  function save(entry) {
+    var saved = false;
+    ["sessionStorage", "localStorage"].forEach(function (storage) {
+      try {
+        window[storage].setItem(storageKey(entry.b), JSON.stringify(entry));
+        saved = true;
+      } catch (_) { /* The other store may still be available. */ }
+    });
+    return saved;
+  }
+
+  function take(broker) {
+    var entries = ["localStorage", "sessionStorage"].map(function (storage) {
+      try {
+        var key = storageKey(broker);
+        var raw = window[storage].getItem(key);
+        window[storage].removeItem(key);
+        return JSON.parse(raw);
+      } catch (_) { return null; }
+    });
+    return entries.find(function (entry) {
+      if (!entry || !Number.isFinite(entry.ts)) return false;
+      var age = Date.now() - entry.ts;
+      return entry.b === broker && typeof entry.n === "string" && NONCE.test(entry.n) && age >= 0 && age < RETURN_TTL;
+    });
+  }
+
+  if (launch.has("go")) {
+    var go = launch.get("go"), home = launch.get("home"), n = launch.get("n"), broker = launch.get("b");
+    if (!allowedLogin(go, broker) || !NONCE.test(n) || !(await allowedHome(home))) {
+      el('<h1>Could not open login</h1><p class="bad">This link does not match the broker or dashboard. Go back to Control Center and try again.</p>');
+    } else if (!save({ home: home, n: n, b: broker, ts: Date.now() })) {
+      el('<h1>Could not open login</h1><p class="bad">Allow browser storage, then try again in Control Center.</p>');
+    } else {
+      location.replace(new URL(go).href);
+    }
+    return;
+  }
 
   var b = null;
   if (q.get("request_token")) b = { name: "Zerodha", key: "kite", code: q.get("request_token"), port: 8004,
@@ -50,8 +112,38 @@
   }
   var local = "http://127.0.0.1:" + b.port + "/" + query;
   var mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  var entry = take(b.key);
+  if (entry && await allowedHome(entry.home)) {
+    el('<h1>Saving ' + b.name + ' login…</h1><p>Returning to Control Center.</p>');
+    var form = document.createElement("form");
+    form.method = "post";
+    form.enctype = "application/x-www-form-urlencoded";
+    form.action = entry.home + "/api/phone-login/" + b.key + "/callback";
+    [["code", b.code], ["n", entry.n]].forEach(function (field) {
+      var input = document.createElement("input");
+      input.type = "hidden";
+      input.name = field[0];
+      input.value = field[1];
+      form.appendChild(input);
+    });
+    document.body.appendChild(form);
+    // A form navigation under no-referrer can send Origin: null. Use only the public relay origin.
+    document.getElementById("referrer").content = "origin";
+    var timer = setTimeout(function () {
+      form.remove();
+      showFallback('<p class="bad">Still waiting for the dashboard. If it is unreachable, use Telegram or copy the code.</p>');
+    }, 6000);
+    try { form.submit(); } catch (_) {
+      clearTimeout(timer);
+      form.remove();
+      showFallback('<p class="bad">Could not reach the dashboard. Use Telegram or copy the code.</p>');
+    }
+    return;
+  }
   if (!mobile) { location.replace(local); return; }        // on the PC: hand over to the local listener as before
 
+  showFallback("");
+  function showFallback(notice) {
   var startArg = b.prefix + b.code;
   var tg, how;
   if (/^[A-Za-z0-9_-]{1,64}$/.test(startArg)) {           // fits Telegram's /start parameter: one tap + START
@@ -67,11 +159,13 @@
       function () { document.getElementById("cp").textContent = "Copied - paste it in the bot chat"; },
       function () { document.getElementById("cp").textContent = "Copy failed - use the blue button"; });
   };
-  el('<h1>' + b.name + ' login done ✅</h1><p>' + how + ' The bot saves today\'s session and replies.</p>' +
-     '<a class="btn primary" href="' + tg + '">Send to SKAlgo bot</a>' +
+  el('<h1>' + b.name + ' login done ✅</h1>' + notice + '<p>' + how + ' The bot saves today\'s session and replies.</p>' +
+     '<a class="btn primary" rel="noreferrer" href="' + tg + '">Send to SKAlgo bot</a>' +
      '<button class="btn secondary" id="cp" onclick="__copy()">Copy code</button>' +
-     '<a class="btn secondary" href="' + local + '">I am on the PC</a>' +
+     '<a class="btn secondary" id="local" rel="noreferrer">I am on the PC</a>' +
      '<p class="muted">The code works once and only for a few minutes.</p>');
+  document.getElementById("local").href = local;
+  }
 })();
 </script>
 </body>
